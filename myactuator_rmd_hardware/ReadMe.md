@@ -20,6 +20,8 @@ For using it add the following lines to your URDF refering to the joint of inter
     <param name="torque_constant">${torque_constant}</param>
     <!-- Optional: Actual velocity divided by the velocity reported by the actuator; scales the velocity state and command but not max_velocity; defaults to 1.0 -->
     <param name="velocity_scale">1.0</param>
+    <!-- Optional: Set to -1 if the joint axis is opposite to the actuator; reverses all states and commands; defaults to 1 -->
+    <param name="direction">1</param>
     <!-- Optional: Low-pass filters for velocity and effort (0 < alpha <= 1); defaults to no filter -->
     <param name="velocity_alpha">0.1</param>
     <param name="effort_alpha">0.1</param>

@@ -80,6 +80,17 @@ namespace myactuator_rmd_hardware {
       velocity_scale_ = 1.0;
       RCLCPP_INFO(getLogger(), "Velocity scale not set, defaulting to '%f'.", velocity_scale_);
     }
+    if (info_.hardware_parameters.find("direction") != info_.hardware_parameters.end()) {
+      direction_ = std::stod(info_.hardware_parameters["direction"]);
+      if (direction_ != 1.0 && direction_ != -1.0) {
+        RCLCPP_FATAL(getLogger(), "Direction has to be '1' or '-1' but got '%f'!", direction_);
+        return CallbackReturn::ERROR;
+      }
+      RCLCPP_INFO(getLogger(), "Using direction '%.0f'.", direction_);
+    } else {
+      direction_ = 1.0;
+      RCLCPP_INFO(getLogger(), "Direction not set, defaulting to '%.0f'.", direction_);
+    }
     if (info_.hardware_parameters.find("velocity_alpha") != info_.hardware_parameters.end()) {
       auto const velocity_alpha {std::stod(info_.hardware_parameters["velocity_alpha"])};
       velocity_low_pass_filter_ = std::make_unique<LowPassFilter>(velocity_alpha);
@@ -119,7 +130,7 @@ namespace myactuator_rmd_hardware {
     }
     std::string const motor_model {actuator_interface_->getMotorModel()};
     RCLCPP_INFO(getLogger(), "Started actuator interface for actuator model '%s'!", motor_model.c_str());
-    async_position_state_.store(degToRad(actuator_interface_->getMotorStatus2().shaft_angle));
+    async_position_state_.store(direction_*degToRad(actuator_interface_->getMotorStatus2().shaft_angle));
     stop_async_thread_.store(false);
     if (!startAsyncThread(cycle_time_)) {
       RCLCPP_FATAL(getLogger(), "Failed to start async thread!");
@@ -381,21 +392,21 @@ namespace myactuator_rmd_hardware {
       auto const now {std::chrono::steady_clock::now()};
       auto const wakeup_time {now + cycle_time};
       if (position_interface_running_) {
-        feedback_ = actuator_interface_->sendPositionAbsoluteSetpoint(radToDeg(async_position_command_.load()), max_velocity_);
+        feedback_ = actuator_interface_->sendPositionAbsoluteSetpoint(direction_*radToDeg(async_position_command_.load()), max_velocity_);
       } else if (velocity_interface_running_) {
-        feedback_ = actuator_interface_->sendVelocitySetpoint(radToDeg(async_velocity_command_.load())/velocity_scale_);
+        feedback_ = actuator_interface_->sendVelocitySetpoint(direction_*radToDeg(async_velocity_command_.load())/velocity_scale_);
       } else if (effort_interface_running_) {
-        feedback_ = actuator_interface_->sendTorqueSetpoint(async_effort_command_.load(), torque_constant_);
+        feedback_ = actuator_interface_->sendTorqueSetpoint(direction_*async_effort_command_.load(), torque_constant_);
       } else {
         feedback_ = actuator_interface_->getMotorStatus2();
       }
 
-      double const position_state {feedback_.shaft_angle};
-      double velocity_state {velocity_scale_*feedback_.shaft_speed};
+      double const position_state {direction_*feedback_.shaft_angle};
+      double velocity_state {direction_*velocity_scale_*feedback_.shaft_speed};
       if (velocity_low_pass_filter_) {
         velocity_state = velocity_low_pass_filter_->apply(velocity_state);
       }
-      double current_state {feedback_.current};
+      double current_state {direction_*feedback_.current};
       if (effort_low_pass_filter_) {
         current_state = effort_low_pass_filter_->apply(current_state);
       }

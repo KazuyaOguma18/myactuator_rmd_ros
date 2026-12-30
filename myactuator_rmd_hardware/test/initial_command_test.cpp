@@ -1,7 +1,7 @@
 /**
  * \file initial_command_test.cpp
  * \mainpage
- *    Checks the setpoints sent to the actuator when a command interface is started
+ *    Checks the setpoints sent to the actuator and the states read from it
 */
 
 #include <array>
@@ -15,6 +15,7 @@
 #include <mutex>
 #include <ostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -25,6 +26,7 @@
 #include <rclcpp/time.hpp>
 #include <rclcpp_lifecycle/state.hpp>
 
+#include "myactuator_rmd_hardware/conversions.hpp"
 #include "myactuator_rmd_hardware/myactuator_rmd_hardware_interface.hpp"
 
 
@@ -38,7 +40,10 @@ namespace {
   std::condition_variable frame_written {};
   CanData last_request {};
   std::int16_t shaft_angle {};
+  constexpr std::int16_t shaft_speed {17};
+  constexpr std::int16_t current {123};  // 1.23 A
   std::vector<double> setpoints {};
+  std::uint16_t max_speed {};
   std::size_t num_status_requests {};
 }
 
@@ -62,13 +67,16 @@ namespace myactuator_rmd {
       std::lock_guard<std::mutex> const lock {mutex};
       last_request = data;
       if (data[0] == 0xA1) {
-        std::int16_t current {};
-        std::memcpy(&current, &data[4], sizeof(current));
-        setpoints.push_back(0.01*current*torque_constant);
+        std::int16_t setpoint {};
+        std::memcpy(&setpoint, &data[4], sizeof(setpoint));
+        setpoints.push_back(0.01*setpoint*torque_constant);
       } else if (data[0] == 0xA2 || data[0] == 0xA4) {
         std::int32_t setpoint {};
         std::memcpy(&setpoint, &data[4], sizeof(setpoint));
         setpoints.push_back(0.01*setpoint);
+        if (data[0] == 0xA4) {
+          std::memcpy(&max_speed, &data[2], sizeof(max_speed));
+        }
       } else if (data[0] == 0x9C) {
         ++num_status_requests;
       }
@@ -80,6 +88,8 @@ namespace myactuator_rmd {
       std::lock_guard<std::mutex> const lock {mutex};
       CanData response {};
       response[0] = last_request[0];
+      std::memcpy(&response[2], &current, sizeof(current));
+      std::memcpy(&response[4], &shaft_speed, sizeof(shaft_speed));
       std::memcpy(&response[6], &shaft_angle, sizeof(shaft_angle));
       return Frame{0x241, response};
     }
@@ -87,20 +97,26 @@ namespace myactuator_rmd {
 }
 
 namespace {
+  using Parameters = std::unordered_map<std::string,std::string>;
+
   struct Mode {
     std::string interface;
     std::size_t index;
     bool holds_position;
     double half;  // Setpoint for a command of 0.5 in deg, deg/s or Nm
+    Parameters parameters {};
+    std::string suffix {};
   };
 
   std::ostream& operator << (std::ostream& os, Mode const& mode) {
-    return os << mode.interface;
+    return os << mode.interface << mode.suffix;
   }
 
-  class InitialCommandTest: public ::testing::TestWithParam<Mode> {
+  class SimulatedActuatorTest: public ::testing::Test {
     protected:
-      void SetUp() override {
+      using CallbackReturn = myactuator_rmd_hardware::MyActuatorRmdHardwareInterface::CallbackReturn;
+
+      CallbackReturn configure(Parameters const& parameters) {
         moveShaft(30);
         hardware_interface::HardwareInfo info {};
         info.name = "actuator";
@@ -108,6 +124,7 @@ namespace {
         info.hardware_parameters = {
           {"ifname", "simulated"}, {"actuator_id", "1"}, {"torque_constant", std::to_string(torque_constant)}
         };
+        info.hardware_parameters.insert(parameters.begin(), parameters.end());
         hardware_interface::ComponentInfo joint {};
         joint.name = "joint";
         for (auto const& name: {hardware_interface::HW_IF_POSITION, hardware_interface::HW_IF_VELOCITY,
@@ -121,11 +138,10 @@ namespace {
 
         // Default-initialised like in class_loader: 'std::make_unique' would zero uninitialised members
         hardware_.reset(new myactuator_rmd_hardware::MyActuatorRmdHardwareInterface);
-        using CallbackReturn = myactuator_rmd_hardware::MyActuatorRmdHardwareInterface::CallbackReturn;
-        ASSERT_EQ(hardware_->on_init(info), CallbackReturn::SUCCESS);
-        command_interfaces_ = hardware_->export_command_interfaces();
-        ASSERT_EQ(hardware_->on_configure(state_), CallbackReturn::SUCCESS);
-        ASSERT_EQ(hardware_->on_activate(state_), CallbackReturn::SUCCESS);
+        if (hardware_->on_init(info) != CallbackReturn::SUCCESS) {
+          return CallbackReturn::FAILURE;
+        }
+        return hardware_->on_configure(state_);
       }
 
       void moveShaft(std::int16_t const angle) {
@@ -133,23 +149,8 @@ namespace {
         shaft_angle = angle;
       }
 
-      // First setpoint sent after starting the interface, before any call to write()
-      double start() {
-        clear();
-        hardware_->perform_command_mode_switch({"joint/" + GetParam().interface}, {});
-        return waitForSetpoint(1);
-      }
-
-      // The first setpoint might have been read by the asynchronous thread before the call to write()
-      double write() {
-        hardware_->write(rclcpp::Time{}, rclcpp::Duration{0, 0});
-        clear();
-        return waitForSetpoint(2);
-      }
-
       // The state from the first status request is stored once the second one is sent
-      void stop() {
-        hardware_->perform_command_mode_switch({}, {"joint/" + GetParam().interface});
+      void waitForState() {
         clear();
         std::unique_lock<std::mutex> lock {mutex};
         ASSERT_TRUE(frame_written.wait_for(lock, timeout_, []() { return num_status_requests >= 2; }));
@@ -173,6 +174,35 @@ namespace {
       static constexpr double tolerance_ {0.02};
       rclcpp_lifecycle::State state_ {};
       std::unique_ptr<myactuator_rmd_hardware::MyActuatorRmdHardwareInterface> hardware_ {};
+  };
+
+  class InitialCommandTest: public SimulatedActuatorTest, public ::testing::WithParamInterface<Mode> {
+    protected:
+      void SetUp() override {
+        ASSERT_EQ(configure(GetParam().parameters), CallbackReturn::SUCCESS);
+        command_interfaces_ = hardware_->export_command_interfaces();
+        ASSERT_EQ(hardware_->on_activate(state_), CallbackReturn::SUCCESS);
+      }
+
+      // First setpoint sent after starting the interface, before any call to write()
+      double start() {
+        clear();
+        hardware_->perform_command_mode_switch({"joint/" + GetParam().interface}, {});
+        return waitForSetpoint(1);
+      }
+
+      // The first setpoint might have been read by the asynchronous thread before the call to write()
+      double write() {
+        hardware_->write(rclcpp::Time{}, rclcpp::Duration{0, 0});
+        clear();
+        return waitForSetpoint(2);
+      }
+
+      void stop() {
+        hardware_->perform_command_mode_switch({}, {"joint/" + GetParam().interface});
+        waitForState();
+      }
+
       std::vector<hardware_interface::CommandInterface> command_interfaces_ {};
   };
 
@@ -185,6 +215,10 @@ namespace {
 
     (void) command_interfaces_.at(mode.index).set_value(0.5);
     EXPECT_NEAR(write(), mode.half, tolerance_) << "New command";
+    if (mode.holds_position) {
+      std::lock_guard<std::mutex> const lock {mutex};
+      EXPECT_EQ(max_speed, 720) << "Speed limit";
+    }
 
     moveShaft(40);
     stop();
@@ -196,6 +230,49 @@ namespace {
   INSTANTIATE_TEST_SUITE_P(AllInterfaces, InitialCommandTest, ::testing::Values(
     Mode{hardware_interface::HW_IF_POSITION, 0, true, 28.65},
     Mode{hardware_interface::HW_IF_VELOCITY, 1, false, 28.65},
-    Mode{hardware_interface::HW_IF_EFFORT, 2, false, 0.5}
-  ), [](auto const& info) { return info.param.interface; });
+    Mode{hardware_interface::HW_IF_EFFORT, 2, false, 0.5},
+    Mode{hardware_interface::HW_IF_POSITION, 0, true, -28.65, {{"direction", "-1"}}, "_reversed"},
+    Mode{hardware_interface::HW_IF_VELOCITY, 1, false, -28.65, {{"direction", "-1"}}, "_reversed"},
+    Mode{hardware_interface::HW_IF_EFFORT, 2, false, -0.5, {{"direction", "-1"}}, "_reversed"},
+    Mode{hardware_interface::HW_IF_VELOCITY, 1, false, -24.28,
+      {{"direction", "-1"}, {"velocity_scale", "1.18"}}, "_reversed_and_scaled"}
+  ), [](auto const& info) { return info.param.interface + info.param.suffix; });
+
+  struct States {
+    std::string name;
+    Parameters parameters;
+    double position;  // In deg
+    double velocity;  // In deg/s
+    double effort;  // In Nm
+  };
+
+  std::ostream& operator << (std::ostream& os, States const& states) {
+    return os << states.name;
+  }
+
+  class StateTest: public SimulatedActuatorTest, public ::testing::WithParamInterface<States> {
+  };
+
+  TEST_P(StateTest, readsStates) {
+    ASSERT_EQ(configure(GetParam().parameters), CallbackReturn::SUCCESS);
+    auto const state_interfaces {hardware_->export_state_interfaces()};
+    waitForState();
+    hardware_->read(rclcpp::Time{}, rclcpp::Duration{0, 0});
+    EXPECT_NEAR(myactuator_rmd_hardware::radToDeg(state_interfaces.at(0).get_value()), GetParam().position, tolerance_);
+    EXPECT_NEAR(myactuator_rmd_hardware::radToDeg(state_interfaces.at(1).get_value()), GetParam().velocity, tolerance_);
+    EXPECT_NEAR(state_interfaces.at(2).get_value(), GetParam().effort, tolerance_);
+  }
+
+  INSTANTIATE_TEST_SUITE_P(Directions, StateTest, ::testing::Values(
+    States{"unset", {}, 30.0, 17.0, 2.337},
+    States{"forward", {{"direction", "1"}}, 30.0, 17.0, 2.337},
+    States{"reversed", {{"direction", "-1"}}, -30.0, -17.0, -2.337},
+    States{"reversed_and_scaled", {{"direction", "-1"}, {"velocity_scale", "1.18"}}, -30.0, -20.06, -2.337}
+  ), [](auto const& info) { return info.param.name; });
+
+  TEST_F(SimulatedActuatorTest, rejectsInvalidDirection) {
+    for (auto const& direction: {"0", "2", "nan"}) {
+      EXPECT_EQ(configure({{"direction", direction}}), CallbackReturn::ERROR) << "Direction " << direction;
+    }
+  }
 }
