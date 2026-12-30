@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -67,6 +68,17 @@ namespace myactuator_rmd_hardware {
     } else {
       max_velocity_ = 720.0;
       RCLCPP_INFO(getLogger(), "Max velocity not set, defaulting to '%f'.", max_velocity_);
+    }
+    if (info_.hardware_parameters.find("velocity_scale") != info_.hardware_parameters.end()) {
+      velocity_scale_ = std::stod(info_.hardware_parameters["velocity_scale"]);
+      if (!std::isfinite(velocity_scale_) || velocity_scale_ <= 0.0) {
+        RCLCPP_FATAL(getLogger(), "Velocity scale has to be finite and positive but got '%f'!", velocity_scale_);
+        return CallbackReturn::ERROR;
+      }
+      RCLCPP_INFO(getLogger(), "Using velocity scale '%f'.", velocity_scale_);
+    } else {
+      velocity_scale_ = 1.0;
+      RCLCPP_INFO(getLogger(), "Velocity scale not set, defaulting to '%f'.", velocity_scale_);
     }
     if (info_.hardware_parameters.find("velocity_alpha") != info_.hardware_parameters.end()) {
       auto const velocity_alpha {std::stod(info_.hardware_parameters["velocity_alpha"])};
@@ -360,7 +372,7 @@ namespace myactuator_rmd_hardware {
       if (position_interface_running_) {
         feedback_ = actuator_interface_->sendPositionAbsoluteSetpoint(radToDeg(async_position_command_.load()), max_velocity_);
       } else if (velocity_interface_running_) {
-        feedback_ = actuator_interface_->sendVelocitySetpoint(radToDeg(async_velocity_command_.load()));
+        feedback_ = actuator_interface_->sendVelocitySetpoint(radToDeg(async_velocity_command_.load())/velocity_scale_);
       } else if (effort_interface_running_) {
         feedback_ = actuator_interface_->sendTorqueSetpoint(async_effort_command_.load(), torque_constant_);
       } else {
@@ -368,7 +380,7 @@ namespace myactuator_rmd_hardware {
       }
 
       double const position_state {feedback_.shaft_angle};
-      double velocity_state {feedback_.shaft_speed};
+      double velocity_state {velocity_scale_*feedback_.shaft_speed};
       if (velocity_low_pass_filter_) {
         velocity_state = velocity_low_pass_filter_->apply(velocity_state);
       }

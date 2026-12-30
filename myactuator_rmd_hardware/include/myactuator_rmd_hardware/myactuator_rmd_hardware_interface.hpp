@@ -269,6 +269,7 @@ namespace myactuator_rmd_hardware {
       std::uint32_t actuator_id_;
       double torque_constant_;
       double max_velocity_;
+      double velocity_scale_; // Actual velocity divided by the velocity reported by the actuator
       std::chrono::milliseconds timeout_;
 
       // Buffers only used by the main thread
