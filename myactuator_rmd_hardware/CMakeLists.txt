@@ -50,6 +50,15 @@ install(TARGETS ${PROJECT_NAME}
   RUNTIME DESTINATION bin
 )
 
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  # Fill allocated memory with a non-zero pattern so that uninitialised members are detected
+  ament_add_gtest(initial_command_test test/initial_command_test.cpp
+    ENV GLIBC_TUNABLES=glibc.malloc.perturb=191
+  )
+  target_link_libraries(initial_command_test ${PROJECT_NAME})
+endif()
+
 ament_export_targets(export_${PROJECT_NAME}
   HAS_LIBRARY_TARGET
 )

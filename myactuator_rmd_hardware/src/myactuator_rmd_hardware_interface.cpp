@@ -119,6 +119,7 @@ namespace myactuator_rmd_hardware {
     }
     std::string const motor_model {actuator_interface_->getMotorModel()};
     RCLCPP_INFO(getLogger(), "Started actuator interface for actuator model '%s'!", motor_model.c_str());
+    async_position_state_.store(degToRad(actuator_interface_->getMotorStatus2().shaft_angle));
     stop_async_thread_.store(false);
     if (!startAsyncThread(cycle_time_)) {
       RCLCPP_FATAL(getLogger(), "Failed to start async thread!");
@@ -179,6 +180,9 @@ namespace myactuator_rmd_hardware {
     position_command_ = 0.0;
     velocity_command_ = 0.0;
     effort_command_ = 0.0;
+    async_position_command_.store(0.0);
+    async_velocity_command_.store(0.0);
+    async_effort_command_.store(0.0);
 
     position_interface_running_.store(false);
     velocity_interface_running_.store(false);
@@ -323,14 +327,21 @@ namespace myactuator_rmd_hardware {
       }
     }
 
+    // Set safe commands before setting the flags as the asynchronous thread might send them right away
     for (auto const& start_interface: start_interfaces) {
       if (start_interface == info_.joints.at(0).name + "/" + hardware_interface::HW_IF_POSITION) {
+        position_command_ = async_position_state_.load();
+        async_position_command_.store(position_command_);
         position_interface_running_.store(true);
         RCLCPP_INFO(getLogger(), "Starting position interface...");
       } else if (start_interface == info_.joints.at(0).name + "/" + hardware_interface::HW_IF_VELOCITY) {
+        velocity_command_ = 0.0;
+        async_velocity_command_.store(0.0);
         velocity_interface_running_.store(true);
         RCLCPP_INFO(getLogger(), "Starting velocity interface...");
       } else if (start_interface == info_.joints.at(0).name + "/" + hardware_interface::HW_IF_EFFORT) {
+        effort_command_ = 0.0;
+        async_effort_command_.store(0.0);
         effort_interface_running_.store(true);
         RCLCPP_INFO(getLogger(), "Starting effort interface...");
       }
