@@ -270,7 +270,7 @@ namespace myactuator_rmd_hardware {
       double torque_constant_;
       double max_velocity_;
       double velocity_scale_; // Actual velocity divided by the velocity reported by the actuator
-      double direction_; // 1.0 or -1.0 if the joint axis is opposite to the actuator
+      double direction_; // Mechanical reduction of the transmission: 1.0 or -1.0
       std::chrono::milliseconds timeout_;
 
       // Buffers only used by the main thread

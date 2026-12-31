@@ -80,16 +80,18 @@ namespace myactuator_rmd_hardware {
       velocity_scale_ = 1.0;
       RCLCPP_INFO(getLogger(), "Velocity scale not set, defaulting to '%f'.", velocity_scale_);
     }
-    if (info_.hardware_parameters.find("direction") != info_.hardware_parameters.end()) {
-      direction_ = std::stod(info_.hardware_parameters["direction"]);
-      if (direction_ != 1.0 && direction_ != -1.0) {
-        RCLCPP_FATAL(getLogger(), "Direction has to be '1' or '-1' but got '%f'!", direction_);
+    if (!info_.transmissions.empty()) {
+      hardware_interface::JointInfo const& joint {info_.transmissions.front().joints.front()};
+      direction_ = joint.mechanical_reduction;
+      if ((direction_ != 1.0 && direction_ != -1.0) || joint.offset != 0.0) {
+        RCLCPP_FATAL(getLogger(), "Transmission has to have a mechanical reduction of '1' or '-1' and no offset "
+          "but got '%f' and '%f'!", direction_, joint.offset);
         return CallbackReturn::ERROR;
       }
-      RCLCPP_INFO(getLogger(), "Using direction '%.0f'.", direction_);
+      RCLCPP_INFO(getLogger(), "Using mechanical reduction '%.0f'.", direction_);
     } else {
       direction_ = 1.0;
-      RCLCPP_INFO(getLogger(), "Direction not set, defaulting to '%.0f'.", direction_);
+      RCLCPP_INFO(getLogger(), "Transmission not set, defaulting to mechanical reduction '%.0f'.", direction_);
     }
     if (info_.hardware_parameters.find("velocity_alpha") != info_.hardware_parameters.end()) {
       auto const velocity_alpha {std::stod(info_.hardware_parameters["velocity_alpha"])};

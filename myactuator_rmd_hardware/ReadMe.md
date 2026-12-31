@@ -20,14 +20,20 @@ For using it add the following lines to your URDF refering to the joint of inter
     <param name="torque_constant">${torque_constant}</param>
     <!-- Optional: Actual velocity divided by the velocity reported by the actuator; scales the velocity state and command but not max_velocity; defaults to 1.0 -->
     <param name="velocity_scale">1.0</param>
-    <!-- Optional: Set to -1 if the joint axis is opposite to the actuator; reverses all states and commands; defaults to 1 -->
-    <param name="direction">1</param>
     <!-- Optional: Low-pass filters for velocity and effort (0 < alpha <= 1); defaults to no filter -->
     <param name="velocity_alpha">0.1</param>
     <param name="effort_alpha">0.1</param>
     <!-- Optional: Cycle time of the asynchronous thread; defaults to 1ms (1000Hz) -->
     <param name="cycle_time">1</param>
   </hardware>
+  <!-- Optional: Set the mechanical reduction to -1 if the joint axis is opposite to the actuator; only 1 and -1 without an offset are supported; defaults to 1 -->
+  <transmission name="${joint_name}_transmission">
+    <plugin>transmission_interface/SimpleTransmission</plugin>
+    <actuator name="${joint_name}_actuator" role="actuator1"/>
+    <joint name="${joint_name}" role="joint1">
+      <mechanical_reduction>1.0</mechanical_reduction>
+    </joint>
+  </transmission>
   <joint name="${joint_name}">
     <command_interface name="position"/>
     <command_interface name="velocity"/>

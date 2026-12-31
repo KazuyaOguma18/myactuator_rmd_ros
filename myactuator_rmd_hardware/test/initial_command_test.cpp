@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <unordered_map>
@@ -97,6 +98,8 @@ namespace myactuator_rmd {
 }
 
 namespace {
+  // Mechanical reduction of the transmission, none without a value
+  using Reduction = std::optional<double>;
   using Parameters = std::unordered_map<std::string,std::string>;
 
   struct Mode {
@@ -105,6 +108,7 @@ namespace {
     bool holds_position;
     double half;  // Setpoint for a command of 0.5 in deg, deg/s or Nm
     Parameters parameters {};
+    Reduction reduction {};
     std::string suffix {};
   };
 
@@ -116,7 +120,7 @@ namespace {
     protected:
       using CallbackReturn = myactuator_rmd_hardware::MyActuatorRmdHardwareInterface::CallbackReturn;
 
-      CallbackReturn configure(Parameters const& parameters) {
+      CallbackReturn configure(Parameters const& parameters, Reduction const& reduction = {}, double const offset = 0.0) {
         moveShaft(30);
         hardware_interface::HardwareInfo info {};
         info.name = "actuator";
@@ -135,6 +139,15 @@ namespace {
           joint.state_interfaces.push_back(interface);
         }
         info.joints = {joint};
+        if (reduction) {
+          hardware_interface::JointInfo transmission_joint {};
+          transmission_joint.name = joint.name;
+          transmission_joint.mechanical_reduction = *reduction;
+          transmission_joint.offset = offset;
+          hardware_interface::TransmissionInfo transmission {};
+          transmission.joints = {transmission_joint};
+          info.transmissions = {transmission};
+        }
 
         // Default-initialised like in class_loader: 'std::make_unique' would zero uninitialised members
         hardware_.reset(new myactuator_rmd_hardware::MyActuatorRmdHardwareInterface);
@@ -179,7 +192,7 @@ namespace {
   class InitialCommandTest: public SimulatedActuatorTest, public ::testing::WithParamInterface<Mode> {
     protected:
       void SetUp() override {
-        ASSERT_EQ(configure(GetParam().parameters), CallbackReturn::SUCCESS);
+        ASSERT_EQ(configure(GetParam().parameters, GetParam().reduction), CallbackReturn::SUCCESS);
         command_interfaces_ = hardware_->export_command_interfaces();
         ASSERT_EQ(hardware_->on_activate(state_), CallbackReturn::SUCCESS);
       }
@@ -231,16 +244,17 @@ namespace {
     Mode{hardware_interface::HW_IF_POSITION, 0, true, 28.65},
     Mode{hardware_interface::HW_IF_VELOCITY, 1, false, 28.65},
     Mode{hardware_interface::HW_IF_EFFORT, 2, false, 0.5},
-    Mode{hardware_interface::HW_IF_POSITION, 0, true, -28.65, {{"direction", "-1"}}, "_reversed"},
-    Mode{hardware_interface::HW_IF_VELOCITY, 1, false, -28.65, {{"direction", "-1"}}, "_reversed"},
-    Mode{hardware_interface::HW_IF_EFFORT, 2, false, -0.5, {{"direction", "-1"}}, "_reversed"},
+    Mode{hardware_interface::HW_IF_POSITION, 0, true, -28.65, {}, -1.0, "_reversed"},
+    Mode{hardware_interface::HW_IF_VELOCITY, 1, false, -28.65, {}, -1.0, "_reversed"},
+    Mode{hardware_interface::HW_IF_EFFORT, 2, false, -0.5, {}, -1.0, "_reversed"},
     Mode{hardware_interface::HW_IF_VELOCITY, 1, false, -24.28,
-      {{"direction", "-1"}, {"velocity_scale", "1.18"}}, "_reversed_and_scaled"}
+      {{"velocity_scale", "1.18"}}, -1.0, "_reversed_and_scaled"}
   ), [](auto const& info) { return info.param.interface + info.param.suffix; });
 
   struct States {
     std::string name;
     Parameters parameters;
+    Reduction reduction;
     double position;  // In deg
     double velocity;  // In deg/s
     double effort;  // In Nm
@@ -254,7 +268,7 @@ namespace {
   };
 
   TEST_P(StateTest, readsStates) {
-    ASSERT_EQ(configure(GetParam().parameters), CallbackReturn::SUCCESS);
+    ASSERT_EQ(configure(GetParam().parameters, GetParam().reduction), CallbackReturn::SUCCESS);
     auto const state_interfaces {hardware_->export_state_interfaces()};
     waitForState();
     hardware_->read(rclcpp::Time{}, rclcpp::Duration{0, 0});
@@ -264,15 +278,16 @@ namespace {
   }
 
   INSTANTIATE_TEST_SUITE_P(Directions, StateTest, ::testing::Values(
-    States{"unset", {}, 30.0, 17.0, 2.337},
-    States{"forward", {{"direction", "1"}}, 30.0, 17.0, 2.337},
-    States{"reversed", {{"direction", "-1"}}, -30.0, -17.0, -2.337},
-    States{"reversed_and_scaled", {{"direction", "-1"}, {"velocity_scale", "1.18"}}, -30.0, -20.06, -2.337}
+    States{"unset", {}, {}, 30.0, 17.0, 2.337},
+    States{"forward", {}, 1.0, 30.0, 17.0, 2.337},
+    States{"reversed", {}, -1.0, -30.0, -17.0, -2.337},
+    States{"reversed_and_scaled", {{"velocity_scale", "1.18"}}, -1.0, -30.0, -20.06, -2.337}
   ), [](auto const& info) { return info.param.name; });
 
-  TEST_F(SimulatedActuatorTest, rejectsInvalidDirection) {
-    for (auto const& direction: {"0", "2", "nan"}) {
-      EXPECT_EQ(configure({{"direction", direction}}), CallbackReturn::ERROR) << "Direction " << direction;
+  TEST_F(SimulatedActuatorTest, rejectsUnsupportedTransmission) {
+    for (double const reduction: {0.0, 2.0, std::numeric_limits<double>::quiet_NaN()}) {
+      EXPECT_EQ(configure({}, reduction), CallbackReturn::ERROR) << "Mechanical reduction " << reduction;
     }
+    EXPECT_EQ(configure({}, 1.0, 0.1), CallbackReturn::ERROR) << "Offset";
   }
 }
